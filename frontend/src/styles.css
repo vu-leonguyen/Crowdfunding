@@ -661,3 +661,28 @@ button.link {
 .form + .form {
   margin-top: 16px;
 }
+
+/* ---- demo: request status + contract rejections ---- */
+.request-status {
+  font-size: 0.85rem;
+  margin: 4px 0;
+}
+
+.request-status.done {
+  color: #86efac;
+}
+
+.request-status.rejected {
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.request-status.open {
+  color: #93c5fd;
+}
+
+.btn.danger {
+  border-color: #ef4444;
+  color: #fecaca;
+  background: #3f1d24;
+}

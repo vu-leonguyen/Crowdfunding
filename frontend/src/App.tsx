@@ -15,6 +15,12 @@ import {
   parseWeb3Error,
 } from "./utils/web3";
 
+/** Vote weight as a percentage of total funds raised (the contract's > 50% rule uses this base). */
+function votePct(weight: bigint, total: bigint): string {
+  if (total === 0n) return "0";
+  return (Number((weight * 10000n) / total) / 100).toString();
+}
+
 interface CampaignItem {
   id: number;
   creator: string;
@@ -834,13 +840,20 @@ export default function App() {
                             Proof CID: <code>{r.proofCID}</code>
                           </div>
                           <div className="meta">
-                            Approve: {formatEther(r.approvalWeight)} ETH | Reject:{" "}
-                            {formatEther(r.rejectWeight)} ETH |{" "}
-                            {r.completed ? "Đã giải ngân" : r.rejected ? "Bị từ chối" : "Đang mở"}
+                            Approve: {formatEther(r.approvalWeight)} ETH ({votePct(r.approvalWeight, c.totalFundsRaised)}%) |
+                            Reject: {formatEther(r.rejectWeight)} ETH ({votePct(r.rejectWeight, c.totalFundsRaised)}%) |
+                            Cần &gt; 50% tổng vốn để giải ngân
                           </div>
-                          {!r.completed && !r.rejected && (
+                          <div className={`request-status ${r.completed ? "done" : r.rejected ? "rejected" : "open"}`}>
+                            {r.completed
+                              ? "✅ Đã giải ngân"
+                              : r.rejected
+                                ? "⛔ Bị cộng đồng bác bỏ (≥ 50% Reject) — khóa vĩnh viễn trên smart contract"
+                                : "🗳️ Đang mở bỏ phiếu"}
+                          </div>
+                          {!r.completed && (
                             <div className="row">
-                              {c.myContribution > 0n && !r.hasVoted && (
+                              {!r.rejected && c.myContribution > 0n && !r.hasVoted && (
                                 <>
                                   <button
                                     className="btn primary"
@@ -859,12 +872,14 @@ export default function App() {
                                 </>
                               )}
                               {isCreator && (
+                                /* Kept visible on rejected requests on purpose: the demo shows the contract refusing it. */
                                 <button
-                                  className="btn"
+                                  className={`btn ${r.rejected ? "danger" : ""}`}
                                   disabled={loading}
                                   onClick={() => handleFinalize(c.id, r.id)}
+                                  title={r.rejected ? "Smart contract sẽ từ chối vì đề xuất đã bị bác bỏ" : undefined}
                                 >
-                                  Giải ngân (&gt;50%)
+                                  {r.rejected ? "Thử rút tiền (sẽ bị contract chặn)" : "Giải ngân (>50%)"}
                                 </button>
                               )}
                             </div>

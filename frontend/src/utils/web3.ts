@@ -9,6 +9,8 @@ export interface DeployedAddresses {
   CrowdOpsPlatform: string;
   GovernanceToken: string;
   DiamondPatronNFT: string;
+  /** Block of the platform deployment; the activity log scans events from here. */
+  deployBlock?: number;
 }
 
 export const CAMPAIGN_STATE_LABELS = [

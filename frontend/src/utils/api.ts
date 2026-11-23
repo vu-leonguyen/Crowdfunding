@@ -124,11 +124,13 @@ export async function uploadFile(
   signer: Signer,
   kind: UploadKind,
   file: File,
-  campaignId?: number
+  campaignId?: number,
+  extra: Record<string, string> = {}
 ): Promise<UploadResult> {
   const form = new FormData();
   form.append("file", file);
   if (campaignId !== undefined) form.append("campaign_id", String(campaignId));
+  for (const [key, value] of Object.entries(extra)) form.append(key, value);
   const response = await request(`/ipfs/${kind}`, {
     method: "POST",
     headers: await authHeaders(signer),
@@ -148,11 +150,15 @@ export async function uploadMetadata(signer: Signer, metadata: CampaignMetadata)
 
 // ------------------------------------------------------------------ retrieval
 
-/** Normalise `ipfs://CID`, `CID` or a gateway URL to a browser-openable URL. */
-export function toGatewayUrl(uri: string): string {
+/** Public gateways rate-limit (HTTP 429); fall back through these in order. */
+export const PUBLIC_GATEWAYS = [...new Set([IPFS_GATEWAY, "https://ipfs.io/ipfs", "https://dweb.link/ipfs"])];
+
+/** Normalise `ipfs://CID`, `CID` or a gateway URL to a browser-openable URL (gateway #index). */
+export function toGatewayUrl(uri: string, index = 0): string {
   const value = uri.trim();
   if (/^https?:\/\//i.test(value)) return value;
-  return `${IPFS_GATEWAY}/${value.replace(/^ipfs:\/\//i, "").replace(/^ipfs\//i, "")}`;
+  const gateway = PUBLIC_GATEWAYS[Math.min(index, PUBLIC_GATEWAYS.length - 1)];
+  return `${gateway}/${value.replace(/^ipfs:\/\//i, "").replace(/^ipfs\//i, "")}`;
 }
 
 export function cidOf(uri: string): string {
@@ -168,16 +174,21 @@ export function loadCampaignMetadata(uri: string): Promise<CampaignMetadata | nu
     metadataCache.set(
       cid,
       (async () => {
-        try {
-          const response = await fetch(toGatewayUrl(uri));
-          if (!response.ok) return null;
-          const type = response.headers.get("content-type") ?? "";
-          if (!type.includes("json")) return null;
-          const data = await response.json();
-          return typeof data?.proposal === "string" ? (data as CampaignMetadata) : null;
-        } catch {
-          return null;
+        for (let i = 0; i < PUBLIC_GATEWAYS.length; i++) {
+          try {
+            const response = await fetch(toGatewayUrl(uri, i));
+            if (response.status === 429 || response.status >= 500) continue; // try next gateway
+            if (!response.ok) return null;
+            const type = response.headers.get("content-type") ?? "";
+            if (!type.includes("json")) return null;
+            const data = await response.json();
+            return typeof data?.proposal === "string" ? (data as CampaignMetadata) : null;
+          } catch {
+            /* network error: try next gateway */
+          }
         }
+        metadataCache.delete(cid); // allow a later retry
+        return null;
       })()
     );
   }
@@ -209,4 +220,31 @@ export async function getRoles(signer: Signer, campaignId?: number) {
     can_upload: Record<string, boolean>;
     can_read: Record<string, boolean>;
   }>;
+}
+
+export interface ProtectedItem {
+  cid: string;
+  ipfs_uri: string;
+  title: string;
+  mime_type: string;
+  pinned_at: string;
+}
+
+/** Titles + CIDs of a campaign's exclusive (encrypted) content; opening one still needs a role check. */
+export async function listExclusive(campaignId: number): Promise<ProtectedItem[]> {
+  return (await request(`/ipfs/exclusive?campaign_id=${campaignId}`)).json();
+}
+
+export interface RawActivityLog {
+  block_number: number;
+  timestamp: number;
+  tx_hash: string;
+  log_index: number;
+  topics: string[];
+  data: string;
+}
+
+/** Campaign contract logs via the backend's block-explorer index (fallback when the RPC limits eth_getLogs). */
+export async function getCampaignActivity(campaignId: number, fromBlock: number): Promise<RawActivityLog[]> {
+  return (await request(`/campaigns/${campaignId}/activity?from_block=${fromBlock}`)).json();
 }

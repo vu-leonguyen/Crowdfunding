@@ -2,12 +2,30 @@ import { useEffect, useState } from "react";
 import { Signer } from "ethers";
 import {
   ApiError,
+  PUBLIC_GATEWAYS,
   CampaignMetadata,
   fetchProtectedFile,
   loadCampaignMetadata,
   ProtectedFile,
   toGatewayUrl,
 } from "../utils/api";
+
+/** <img> that moves to the next public gateway when one fails (e.g. HTTP 429 rate limit). */
+function IpfsImage({ uri, alt }: { uri: string; alt: string }) {
+  const [gateway, setGateway] = useState(0);
+  return (
+    <img src={toGatewayUrl(uri, gateway)} alt={alt} loading="lazy"
+      onError={() => setGateway((g) => (g + 1 < PUBLIC_GATEWAYS.length ? g + 1 : g))} />
+  );
+}
+
+function IpfsVideo({ uri }: { uri: string }) {
+  const [gateway, setGateway] = useState(0);
+  return (
+    <video src={toGatewayUrl(uri, gateway)} controls preload="metadata"
+      onError={() => setGateway((g) => (g + 1 < PUBLIC_GATEWAYS.length ? g + 1 : g))} />
+  );
+}
 
 /** Public campaign content: metadata JSON (on-chain proposalCID) → proposal PDF, image, video. */
 export function CampaignMediaView({ proposalCID }: { proposalCID: string }) {
@@ -43,13 +61,13 @@ export function CampaignMediaView({ proposalCID }: { proposalCID: string }) {
         <div className="media-strip">
           {images.map((m) => (
             <a key={m.uri} href={toGatewayUrl(m.uri)} target="_blank" rel="noreferrer">
-              <img src={toGatewayUrl(m.uri)} alt={`Hình minh họa chiến dịch ${meta.name}`} loading="lazy" />
+              <IpfsImage uri={m.uri} alt={`Hình minh họa chiến dịch ${meta.name}`} />
             </a>
           ))}
         </div>
       )}
       {videos.map((m) => (
-        <video key={m.uri} src={toGatewayUrl(m.uri)} controls preload="metadata" />
+        <IpfsVideo key={m.uri} uri={m.uri} />
       ))}
       <p className="meta">
         <a href={toGatewayUrl(meta.proposal)} target="_blank" rel="noreferrer">

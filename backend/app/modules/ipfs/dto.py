@@ -9,3 +9,11 @@ class UploadResponse(BaseModel):
     kind: str
     encrypted: bool
     mime_type: str
+
+
+class ProtectedItem(BaseModel):
+    cid: str
+    ipfs_uri: str
+    title: str
+    mime_type: str
+    pinned_at: str

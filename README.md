@@ -161,6 +161,12 @@ npm run dev
 
 Skip `npm run node` and `npm run deploy:local`. Point `backend/.env` to Sepolia (`CHAIN_ID=11155111`) using the verified addresses listed in the [Deployed Contracts](#deployed-contracts-sepolia-testnet) table above, start the backend and frontend, and switch MetaMask to Sepolia.
 
+> **IPFS gateway:** the shared `gateway.pinata.cloud` rate-limits quickly (HTTP 429). Set
+> `IPFS_GATEWAY_URL` (backend) and `VITE_IPFS_GATEWAY` (frontend `.env.local`) to your Pinata
+> **dedicated gateway** (`https://<name>.mypinata.cloud/ipfs`, Pinata dashboard → Gateways).
+> Also set `ETHERSCAN_API_KEY` in `backend/.env` so the on-chain activity log works even when the
+> wallet's RPC caps `eth_getLogs` ranges.
+
 To redeploy your own instance to Sepolia:
 
 ```bash
@@ -181,8 +187,11 @@ npm run verify:sepolia
 | `GET /auth/roles?campaign_id=` | Wallet Signature | Resolves live on-chain roles (`public`, `backer`, `creator`, `diamond`) |
 | `GET /campaigns`, `GET /campaigns/{id}` | Public | Reads campaign state, progress, and stats via `web3.py` |
 | `GET /campaigns/{id}/requests` | Public | Lists milestone spending requests and vote weights |
-| `GET /tokenomics/tier/{address}` | Public | Queries `CROPS` and `DIAMOND` balances and returns tier status |
-| `POST /ipfs/upload`, `POST /ipfs/metadata` | Wallet Signature | Uploads PDF, media, or JSON metadata to Pinata (AES-256-GCM for `proof`/`exclusive`) |
+| `GET /campaigns/{id}/activity?from_block=` | Public | Raw contract logs of a campaign via Etherscan (server-side key); used when the RPC limits `eth_getLogs` |
+| `GET /tokenomics/{address}/tier` | Public | Queries `CROPS` and `DIAMOND` balances and returns tier status |
+| `POST /ipfs/proposal`, `POST /ipfs/media`, `POST /ipfs/metadata` | Wallet Signature | Public uploads: proposal PDF, images/videos, JSON metadata |
+| `POST /ipfs/proof`, `POST /ipfs/exclusive` | Creator (on-chain) | AES-256-GCM encrypted before pinning; `exclusive` takes an optional `title` |
+| `GET /ipfs/exclusive?campaign_id=` | Public | Titles + CIDs of a campaign's exclusive files (indexed via Pinata keyvalues; content stays encrypted) |
 | `GET /ipfs/files/{cid}` | Wallet Signature + RBAC | Verifies on-chain role, decrypts if protected, and streams the file |
 
 ---

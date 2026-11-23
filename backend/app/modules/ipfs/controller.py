@@ -10,14 +10,14 @@
 """
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import Response
 
 from app.config import Settings, get_settings
 from app.core.errors import ServiceError
 from app.modules.auth.controller import get_access_service, require_wallet
 from app.modules.auth.service import AccessService, can_read, can_upload
-from app.modules.ipfs.dto import UploadResponse
+from app.modules.ipfs.dto import ProtectedItem, UploadResponse
 from app.modules.ipfs.service import IPFSService
 
 router = APIRouter(prefix="/ipfs", tags=["IPFS"])
@@ -49,10 +49,10 @@ async def upload_metadata(metadata: dict[str, Any] = Body(...), _wallet: str = D
 
 
 async def _upload_protected(kind: str, file: UploadFile, campaign_id: int, wallet: str,
-                            access: AccessService, service: IPFSService) -> UploadResponse:
+                            access: AccessService, service: IPFSService, title: str = "") -> UploadResponse:
     if not can_upload(kind, access.roles(wallet, campaign_id)):
         raise ServiceError(403, "forbidden", f"Only the campaign creator can upload {kind} files.")
-    return await service.upload_protected(file, kind, campaign_id, wallet)
+    return await service.upload_protected(file, kind, campaign_id, wallet, title)
 
 
 @router.post("/proof", response_model=UploadResponse)
@@ -66,11 +66,18 @@ async def upload_proof(file: UploadFile = File(...), campaign_id: int = Form(...
 
 @router.post("/exclusive", response_model=UploadResponse)
 async def upload_exclusive(file: UploadFile = File(...), campaign_id: int = Form(..., ge=1),
+                           title: str = Form("", max_length=80),
                            wallet: str = Depends(require_wallet),
                            access: AccessService = Depends(get_access_service),
                            service: IPFSService = Depends(get_ipfs_service)):
     """Exclusive content for Diamond Patron backers. Creator only; encrypted."""
-    return await _upload_protected("exclusive", file, campaign_id, wallet, access, service)
+    return await _upload_protected("exclusive", file, campaign_id, wallet, access, service, title)
+
+
+@router.get("/exclusive", response_model=list[ProtectedItem])
+async def list_exclusive(campaign_id: int = Query(..., ge=1), service: IPFSService = Depends(get_ipfs_service)):
+    """Titles + CIDs of a campaign's exclusive content (encrypted). Reading still needs a role check."""
+    return await service.list_protected("exclusive", campaign_id)
 
 
 @router.get("/files/{cid}")

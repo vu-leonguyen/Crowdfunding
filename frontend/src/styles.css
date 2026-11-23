@@ -558,3 +558,106 @@ button.link {
   font: inherit;
   text-decoration: underline;
 }
+
+/* ---- Phase 3: transparency, anti-phishing, tier ---- */
+.contracts-panel {
+  background: #121a2f;
+  border: 1px solid #24304d;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.contracts-panel ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.contracts-panel li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.85rem;
+}
+
+.contracts-panel li span {
+  min-width: 260px;
+  color: #cbd5e1;
+}
+
+.contracts-panel code {
+  word-break: break-all;
+}
+
+.address-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.address-label {
+  margin-right: 2px;
+}
+
+.panel-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.activity-log {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.activity-log li {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  column-gap: 6px;
+  padding: 6px 8px;
+  background: #0e1527;
+  border: 1px solid #1f2b49;
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+
+.activity-meta {
+  grid-column: 2;
+  font-size: 0.75rem;
+  color: #93a4c8;
+}
+
+.exclusive-zone {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid #38bdf8;
+  border-radius: 10px;
+  background: #0c1a2e;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exclusive-item {
+  border-top: 1px dashed #24304d;
+  padding-top: 6px;
+}
+
+.token-rules {
+  padding-left: 18px;
+  line-height: 1.6;
+}
+
+.form + .form {
+  margin-top: 16px;
+}

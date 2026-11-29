@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { formatEther, parseEther, Signer } from "ethers";
+import { BrowserProvider, Contract, formatEther, parseEther, Signer } from "ethers";
 import { CampaignMediaView, ProtectedFileViewer } from "./components/IpfsViewers";
+import { ActivityLog, AddressLink, ContractsPanel } from "./components/Transparency";
+import { ExclusiveZone, TokenPanel } from "./components/Tier";
+import { SEPOLIA_CHAIN_ID, switchToSepolia } from "./utils/explorer";
 import { clearAuthSessions, uploadFile, uploadMetadata } from "./utils/api";
 import { decryptAES, encryptAES } from "./utils/crypto";
 import {
@@ -11,6 +14,12 @@ import {
   getContracts,
   parseWeb3Error,
 } from "./utils/web3";
+
+/** Vote weight as a percentage of total funds raised (the contract's > 50% rule uses this base). */
+function votePct(weight: bigint, total: bigint): string {
+  if (total === 0n) return "0";
+  return (Number((weight * 10000n) / total) / 100).toString();
+}
 
 interface CampaignItem {
   id: number;
@@ -48,6 +57,16 @@ export default function App() {
   const [ethBalance, setEthBalance] = useState<string>("0");
   const [cropsBalance, setCropsBalance] = useState<string>("0");
   const [isDiamondPatron, setIsDiamondPatron] = useState<boolean>(false);
+  const [diamondThreshold, setDiamondThreshold] = useState<bigint>(0n);
+  const [reader, setReader] = useState<{
+    provider: BrowserProvider;
+    platform: Contract;
+    crops: Contract;
+    diamond: Contract;
+  } | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [openPanels, setOpenPanels] = useState<Record<string, boolean>>({});
+  const togglePanel = (key: string) => setOpenPanels((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -78,23 +97,35 @@ export default function App() {
   const [decryptedOutput, setDecryptedOutput] = useState("");
 
   // UI view state
-  const [sidebarTab, setSidebarTab] = useState<"create" | "decrypt">("create");
+  const [sidebarTab, setSidebarTab] = useState<"create" | "decrypt" | "token">("create");
   const [campaignFilter, setCampaignFilter] = useState<"all" | "active" | "success" | "mine">("all");
 
   const loadData = useCallback(async (userAddr: string, currentChainId: number) => {
     const deployed = getAddressesForChain(currentChainId);
     setAddrs(deployed);
-    if (!deployed || !window.ethereum) return;
+    if (!deployed || !window.ethereum) {
+      // Unknown network: never show balances/tier/campaigns from the previous chain.
+      setReader(null);
+      setCampaigns([]);
+      setCropsBalance("0");
+      setIsDiamondPatron(false);
+      setEthBalance("—");
+      return;
+    }
 
     const { provider } = await connectWallet();
     const { platform, crops, diamond } = getContracts(provider, deployed);
 
-    const [bal, cropsBal, isDiamond, counter] = await Promise.all([
+    const [bal, cropsBal, isDiamond, counter, threshold] = await Promise.all([
       provider.getBalance(userAddr),
       crops.balanceOf(userAddr),
       diamond.verifyDiamondPatron(userAddr),
       platform.campaignCounter(),
+      platform.diamondTierThreshold(),
     ]);
+    setReader({ provider, platform, crops, diamond });
+    setDiamondThreshold(threshold);
+    setRefreshKey((k) => k + 1);
 
     setEthBalance(Number(formatEther(bal)).toFixed(4));
     setCropsBalance(Number(formatEther(cropsBal)).toLocaleString());
@@ -454,8 +485,26 @@ export default function App() {
 
       {address && !addrs && (
         <div className="alert error">
-          Chưa tìm thấy địa chỉ contract cho Chain ID {chainId}. Vui lòng chuyển MetaMask sang Sepolia
-          (11155111) hoặc Hardhat Local (31337), hoặc chạy <code>npm run deploy:local</code>.
+          ⚠️ Sai mạng: CrowdOps không có contract trên Chain ID {chainId}. Đừng ký giao dịch ở mạng này.{" "}
+          <button
+            className="btn primary"
+            type="button"
+            onClick={async () => {
+              try {
+                await switchToSepolia();
+              } catch (err) {
+                setErrorMsg(parseWeb3Error(err));
+              }
+            }}
+          >
+            Chuyển MetaMask sang Sepolia
+          </button>
+        </div>
+      )}
+
+      {address && addrs && chainId !== SEPOLIA_CHAIN_ID && (
+        <div className="alert small">
+          Đang dùng mạng thử nghiệm local ({networkLabel}). Bản demo chính thức chạy trên Sepolia.
         </div>
       )}
 
@@ -480,6 +529,8 @@ export default function App() {
             </div>
           </div>
 
+          <ContractsPanel addrs={addrs} chainId={chainId} />
+
           <div className="grid">
             <section className="card">
               <div className="tabs">
@@ -497,9 +548,26 @@ export default function App() {
                 >
                   🔐 Giải mã AES-256
                 </button>
+                <button
+                  type="button"
+                  className={`tab-btn ${sidebarTab === "token" ? "active" : ""}`}
+                  onClick={() => setSidebarTab("token")}
+                >
+                  🪙 Token & Tier
+                </button>
               </div>
 
-              {sidebarTab === "create" ? (
+              {sidebarTab === "token" && reader ? (
+                <TokenPanel
+                  crops={reader.crops}
+                  diamond={reader.diamond}
+                  diamondThreshold={diamondThreshold}
+                  cropsBalance={cropsBalance}
+                  isDiamond={isDiamondPatron}
+                  getSigner={getSigner}
+                  onChanged={() => loadData(address, chainId)}
+                />
+              ) : sidebarTab === "create" ? (
                 <>
                   <h2>Tạo Chiến Dịch Mới (On-Chain)</h2>
                   <form onSubmit={handleCreateCampaign} className="form">
@@ -660,7 +728,7 @@ export default function App() {
                     </span>
                   </div>
                   <p className="meta">
-                    Creator: <code>{c.creator.slice(0, 6)}...{c.creator.slice(-4)}</code> | Hạn chót:{" "}
+                    <AddressLink address={c.creator} chainId={chainId} label="Creator:" /> | Hạn chót:{" "}
                     {deadlineStr}
                   </p>
                   <p className="desc">{c.description}</p>
@@ -760,7 +828,7 @@ export default function App() {
                         <div key={r.id} className="request-item">
                           <div>
                             #{r.id}: {r.description} — {formatEther(r.amount)} ETH →{" "}
-                            <code>{r.recipient.slice(0, 8)}...</code>
+                            <AddressLink address={r.recipient} chainId={chainId} />
                           </div>
                           <ProtectedFileViewer
                             key={`${address}-${r.proofCID}`} /* reset decrypted view when the wallet changes */
@@ -772,13 +840,20 @@ export default function App() {
                             Proof CID: <code>{r.proofCID}</code>
                           </div>
                           <div className="meta">
-                            Approve: {formatEther(r.approvalWeight)} ETH | Reject:{" "}
-                            {formatEther(r.rejectWeight)} ETH |{" "}
-                            {r.completed ? "Đã giải ngân" : r.rejected ? "Bị từ chối" : "Đang mở"}
+                            Approve: {formatEther(r.approvalWeight)} ETH ({votePct(r.approvalWeight, c.totalFundsRaised)}%) |
+                            Reject: {formatEther(r.rejectWeight)} ETH ({votePct(r.rejectWeight, c.totalFundsRaised)}%) |
+                            Cần &gt; 50% tổng vốn để giải ngân
                           </div>
-                          {!r.completed && !r.rejected && (
+                          <div className={`request-status ${r.completed ? "done" : r.rejected ? "rejected" : "open"}`}>
+                            {r.completed
+                              ? "✅ Đã giải ngân"
+                              : r.rejected
+                                ? "⛔ Bị cộng đồng bác bỏ (≥ 50% Reject) — khóa vĩnh viễn trên smart contract"
+                                : "🗳️ Đang mở bỏ phiếu"}
+                          </div>
+                          {!r.completed && (
                             <div className="row">
-                              {c.myContribution > 0n && !r.hasVoted && (
+                              {!r.rejected && c.myContribution > 0n && !r.hasVoted && (
                                 <>
                                   <button
                                     className="btn primary"
@@ -797,12 +872,14 @@ export default function App() {
                                 </>
                               )}
                               {isCreator && (
+                                /* Kept visible on rejected requests on purpose: the demo shows the contract refusing it. */
                                 <button
-                                  className="btn"
+                                  className={`btn ${r.rejected ? "danger" : ""}`}
                                   disabled={loading}
                                   onClick={() => handleFinalize(c.id, r.id)}
+                                  title={r.rejected ? "Smart contract sẽ từ chối vì đề xuất đã bị bác bỏ" : undefined}
                                 >
-                                  Giải ngân (&gt;50%)
+                                  {r.rejected ? "Thử rút tiền (sẽ bị contract chặn)" : "Giải ngân (>50%)"}
                                 </button>
                               )}
                             </div>
@@ -810,6 +887,35 @@ export default function App() {
                         </div>
                       ))}
                     </div>
+                  )}
+
+                  <div className="panel-toggles">
+                    <button type="button" className="btn" onClick={() => togglePanel(`log-${c.id}`)}>
+                      {openPanels[`log-${c.id}`] ? "▾" : "▸"} 📜 Lịch sử on-chain
+                    </button>
+                    <button type="button" className="btn" onClick={() => togglePanel(`excl-${c.id}`)}>
+                      {openPanels[`excl-${c.id}`] ? "▾" : "▸"} 💎 Nội dung độc quyền
+                    </button>
+                  </div>
+                  {openPanels[`log-${c.id}`] && reader && (
+                    <ActivityLog
+                      provider={reader.provider}
+                      platform={reader.platform}
+                      addrs={addrs}
+                      chainId={chainId}
+                      campaignId={c.id}
+                      refreshKey={refreshKey}
+                    />
+                  )}
+                  {openPanels[`excl-${c.id}`] && (
+                    <ExclusiveZone
+                      campaignId={c.id}
+                      address={address}
+                      isCreator={isCreator}
+                      isBacker={c.myContribution > 0n}
+                      isDiamond={isDiamondPatron}
+                      getSigner={getSigner}
+                    />
                   )}
                 </div>
               );

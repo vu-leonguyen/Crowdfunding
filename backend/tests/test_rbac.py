@@ -1,6 +1,7 @@
 """Wallet-signature auth, on-chain RBAC and encrypted IPFS storage (TC3 access control)."""
 import base64
 import json
+import re
 from types import SimpleNamespace
 
 import httpx
@@ -58,7 +59,7 @@ def access_service():
 
 def settings(**overrides):
     values = dict(pinata_jwt="test-only", file_encryption_key=KEY_B64, platform_address=PLATFORM,
-                  ipfs_gateway_url=GATEWAY)
+                  ipfs_gateway_url=GATEWAY, ipfs_fallback_gateways=[], gateway_retry_seconds=0)
     values.update(overrides)
     return Settings(**values)
 
@@ -68,6 +69,7 @@ class FakeIPFS:
 
     def __init__(self):
         self.files: dict[str, bytes] = {}
+        self.keyvalues: dict[str, dict] = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -77,7 +79,16 @@ class FakeIPFS:
             data = body[start:body.rfind(b"\r\n--")] if start >= 0 else body
             cid = "Qm" + "c" * 42 + "abcdefghijkmnopqrstuvwxyz"[len(self.files)] + "z"
             self.files[cid] = data
+            meta = re.search(rb'name="pinataMetadata"\r\n\r\n(.*?)\r\n--', body, re.S)
+            self.keyvalues[cid] = json.loads(meta.group(1)).get("keyvalues", {}) if meta else {}
             return httpx.Response(200, json={"IpfsHash": cid})
+        if "/data/pinList" in url:
+            query = json.loads(request.url.params["metadata[keyvalues]"])
+            rows = [{"ipfs_pin_hash": cid, "date_pinned": f"2026-11-23T00:00:0{i}Z",
+                     "metadata": {"keyvalues": kv}}
+                    for i, (cid, kv) in enumerate(self.keyvalues.items())
+                    if all(kv.get(k) == cond["value"] for k, cond in query.items())]
+            return httpx.Response(200, json={"count": len(rows), "rows": rows})
         if url.endswith("/pinning/pinJSONToIPFS"):
             content = json.loads(request.content)["pinataContent"]
             cid = "Qm" + "d" * 43 + "abcdefghijkmnopqrstuvwxyz"[len(self.files)]
@@ -230,6 +241,29 @@ def test_exclusive_content_requires_diamond_backer(api):
     assert (response.content, response.headers["content-type"]) == (video, "video/mp4")
 
 
+def test_exclusive_listing_is_indexed_per_campaign_and_deployment(api):
+    client, ipfs = api
+    video = b"\x00\x00\x00\x18ftypmp42 backstage"
+    response = client.post("/ipfs/exclusive", files={"file": ("v.mp4", video)},
+                           data={"campaign_id": "1", "title": "Hậu trường lắp đặt"},
+                           headers=signed_headers(CREATOR))
+    assert response.status_code == 200, response.text
+    cid = response.json()["cid"]
+    # A proof for the same campaign must not show up in the exclusive list.
+    upload(client, "/ipfs/proof", CREATOR)
+    # Pin from another deployment/campaign: must not leak into this listing.
+    ipfs.keyvalues["Qm" + "e" * 44] = {"app": "crowdops", "chain": "31337", "platform": "0x" + "9" * 40,
+                                      "campaign": "1", "kind": "exclusive"}
+
+    listing = client.get("/ipfs/exclusive?campaign_id=1")  # titles are public, content stays sealed
+    assert listing.status_code == 200, listing.text
+    assert listing.json() == [{"cid": cid, "ipfs_uri": f"ipfs://{cid}", "title": "Hậu trường lắp đặt",
+                               "mime_type": "video/mp4", "pinned_at": listing.json()[0]["pinned_at"]}]
+    assert ipfs.keyvalues[cid]["platform"] == PLATFORM and ipfs.keyvalues[cid]["campaign"] == "1"
+    assert client.get("/ipfs/exclusive?campaign_id=2").json() == []
+    assert client.get("/ipfs/exclusive?campaign_id=0").status_code == 422
+
+
 def test_public_and_foreign_files_are_not_served_by_protected_endpoint(api):
     client, ipfs = api
     public_cid = client.post("/ipfs/proposal", files={"file": ("p.pdf", b"%PDF-1.4 plan")},
@@ -297,3 +331,92 @@ def test_platform_address_must_be_configured():
     with TestClient(create_app()) as client:
         response = client.get("/campaigns")
     assert (response.status_code, response.json()["error"]["code"]) == (503, "contract_not_configured")
+
+
+# ---------------------------------------------------------------- gateway resilience
+
+def test_gateway_rate_limit_falls_back_to_next_gateway():
+    import asyncio
+    from app.modules.ipfs.service import IPFSService
+    cid = "Qm" + "f" * 44
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        if request.url.host == "rate-limited.test":
+            return httpx.Response(429)
+        return httpx.Response(200, content=b"sealed-bytes")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            service = IPFSService(settings(ipfs_gateway_url="https://rate-limited.test/ipfs",
+                                           ipfs_fallback_gateways=["https://backup.test/ipfs"]), http)
+            return await service.fetch(cid)
+
+    assert asyncio.run(run()) == b"sealed-bytes"
+    # Primary is retried once on 429, then the fallback serves the file.
+    assert calls == [f"https://rate-limited.test/ipfs/{cid}"] * 2 + [f"https://backup.test/ipfs/{cid}"]
+
+
+def test_gateway_all_failing_reports_502_and_missing_reports_404():
+    import asyncio
+    from app.modules.ipfs.service import IPFSService
+    cid = "Qm" + "f" * 44
+
+    async def run(status):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(status))) as http:
+            service = IPFSService(settings(ipfs_fallback_gateways=["https://backup.test/ipfs"]), http)
+            with pytest.raises(ServiceError) as error:
+                await service.fetch(cid)
+            return error.value.status_code
+
+    assert asyncio.run(run(503)) == 502
+    assert asyncio.run(run(404)) == 404
+
+
+# ---------------------------------------------------------------- campaign activity (block explorer)
+
+def test_activity_uses_explorer_with_server_side_key():
+    seen = {}
+
+    def handler(request):
+        seen.update(dict(request.url.params))
+        return httpx.Response(200, json={"status": "1", "message": "OK", "result": [{
+            "blockNumber": "0xb9c3a0", "timeStamp": "0x6741f0aa", "logIndex": "0x",
+            "transactionHash": "0x" + "ab" * 32, "topics": ["0x" + "01" * 32, "0x" + "0" * 63 + "1"],
+            "data": "0x"}]})
+
+    application = create_app()
+    application.dependency_overrides[get_settings] = lambda: settings(
+        chain_id=11155111, etherscan_api_key="explorer-test-key", etherscan_api_url="https://explorer.test/api")
+    with TestClient(application) as client:
+        with client.portal.wrap_async_context_manager(
+                httpx.AsyncClient(transport=httpx.MockTransport(handler))) as http:
+            application.state.http_client = http
+            response = client.get("/campaigns/1/activity?from_block=12174236")
+    assert response.status_code == 200, response.text
+    assert response.json() == [{"block_number": 0xb9c3a0, "timestamp": 0x6741f0aa, "tx_hash": "0x" + "ab" * 32,
+                                "log_index": 0, "topics": ["0x" + "01" * 32, "0x" + "0" * 63 + "1"], "data": "0x"}]
+    assert seen["topic1"] == "0x" + "0" * 63 + "1" and seen["fromBlock"] == "12174236"
+    assert seen["chainid"] == "11155111" and seen["address"] == PLATFORM
+    assert "explorer-test-key" not in response.text
+
+
+@pytest.mark.parametrize("overrides,body,status,code", [
+    ({"chain_id": 31337}, None, 501, "explorer_unsupported"),
+    ({"chain_id": 11155111}, None, 503, "explorer_not_configured"),
+    ({"chain_id": 11155111, "etherscan_api_key": "k"}, {"status": "0", "message": "No records found", "result": []},
+     200, None),
+    ({"chain_id": 11155111, "etherscan_api_key": "k"}, {"status": "0", "message": "NOTOK", "result": "Invalid API Key"},
+     502, "explorer_failed"),
+])
+def test_activity_error_paths(overrides, body, status, code):
+    application = create_app()
+    application.dependency_overrides[get_settings] = lambda: settings(**overrides)
+    with TestClient(application) as client:
+        with client.portal.wrap_async_context_manager(
+                httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)))) as http:
+            application.state.http_client = http
+            response = client.get("/campaigns/1/activity")
+    assert response.status_code == status, response.text
+    assert (response.json() == []) if code is None else response.json()["error"]["code"] == code

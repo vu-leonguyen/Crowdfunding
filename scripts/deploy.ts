@@ -13,6 +13,8 @@ async function main() {
   const PlatformFactory = await ethers.getContractFactory("CrowdOpsPlatform");
   const platform = await PlatformFactory.deploy();
   await platform.waitForDeployment();
+  // First block worth scanning for platform events (used by the DApp's on-chain activity log).
+  const deployBlock = (await platform.deploymentTransaction()!.wait())!.blockNumber;
   const platformAddr = await platform.getAddress();
   console.log(`CrowdOpsPlatform deployed at: ${platformAddr}`);
 
@@ -70,6 +72,7 @@ async function main() {
     GovernanceToken: cropsAddr,
     DiamondPatronNFT: diamondAddr,
     deployer: deployer.address,
+    deployBlock,
     deployedAt: new Date().toISOString(),
   };
 
